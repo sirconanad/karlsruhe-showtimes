@@ -15,7 +15,7 @@ https://example.com/kinoprogramm.xml
 
 | File | Purpose |
 |---|---|
-| `kino_de_karlsruhe.py` | The crawler / feed builder (pure Python 3.9+, **no pip deps**) |
+| `kino.py` | The crawler / feed builder (pure Python 3.9+, **no pip deps**) |
 | `kinoprogramm.xml` | The generated RSS feed (served at your domain, e.g. `example.com`) |
 | `feed_state.json` | Persisted state: archive of items + cached cinema list *(not in git — runtime data)* |
 
@@ -27,8 +27,8 @@ never commit an SSH private key.
 Run the script from the repository checkout directory:
 
 ```bash
-python3 kino_de_karlsruhe.py            # one run → writes kinoprogramm.xml
-python3 kino_de_karlsruhe.py --verbose  # show every movie + showtime count
+python3 kino.py            # one run → writes kinoprogramm.xml
+python3 kino.py --verbose  # show every movie + showtime count
 ```
 
 To read/test the feed locally:
@@ -45,7 +45,7 @@ for i in e.getroot().find('channel').findall('item'): print(i.findtext('title'))
 2. Tell the feed about its public URL so aggregators get the correct self-link:
 
    ```
-   python3 kino_de_karlsruhe.py --self-url https://example.com/kinoprogramm.xml
+   python3 kino.py --self-url https://example.com/kinoprogramm.xml
    ```
 
 3. The `<link>` inside channel points at the kino.de Karlsruhe page (the site
@@ -61,19 +61,19 @@ server, and `example.com` with your own domain.
 **Every 10 minutes:**
 
 ```
-*/10 * * * *  cd $HOME/karlsruhe-showtimes && /usr/bin/python3 kino_de_karlsruhe.py --self-url https://example.com/kinoprogramm.xml >> kino-rss.log 2>&1
+*/10 * * * *  cd $HOME/karlsruhe-showtimes && /usr/bin/python3 kino.py --self-url https://example.com/kinoprogramm.xml >> kino-rss.log 2>&1
 ```
 
 **Every 30 minutes** (a good default for cinemas):
 
 ```
-*/30 * * * *  cd $HOME/karlsruhe-showtimes && /usr/bin/python3 kino_de_karlsruhe.py --self-url https://example.com/kinoprogramm.xml >> kino-rss.log 2>&1
+*/30 * * * *  cd $HOME/karlsruhe-showtimes && /usr/bin/python3 kino.py --self-url https://example.com/kinoprogramm.xml >> kino-rss.log 2>&1
 ```
 
 **Every 60 minutes:**
 
 ```
-0 * * * *  cd $HOME/karlsruhe-showtimes && /usr/bin/python3 kino_de_karlsruhe.py --self-url https://example.com/kinoprogramm.xml >> kino-rss.log 2>&1
+0 * * * *  cd $HOME/karlsruhe-showtimes && /usr/bin/python3 kino.py --self-url https://example.com/kinoprogramm.xml >> kino-rss.log 2>&1
 ```
 
 If your web root is the checkout itself, you can point `--output` at the
@@ -113,7 +113,7 @@ Find the city id on the city's kino.de page source
 (`view-source:…/kinoprogramm/stadt/<stadt>/` → `data-city-id="5360"`), then:
 
 ```bash
-python3 kino_de_karlsruhe.py --city-id 12345 --feed-title "Kinoprogramm Berlin (kino.de)"
+python3 kino.py --city-id 12345 --feed-title "Kinoprogramm Berlin (kino.de)"
 ```
 
 ## Fair use & legal note

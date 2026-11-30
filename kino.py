@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-kino_de_karlsruhe.py
+kino.py
 ====================
 
 Pull the cinema program for Karlsruhe from kino.de's program API and build /
@@ -27,13 +27,13 @@ Feed behaviour (configurable):
 Pure Python 3.9+ standard library – no pip dependencies.
 
 Usage:
-    python3 kino_de_karlsruhe.py [--output kinoprogramm.xml]
+    python3 kino.py [--output kinoprogramm.xml]
                                  [--state feed_state.json] [--city-id 5360]
                                  [--ttl 30] [--verbose]
 
 Cron (update every 30 minutes; adjust */30 or */10 / 0 for 60 min).
 Run from the repository checkout directory:
-    */30 * * * * cd $HOME/karlsruhe-showtimes && /usr/bin/python3 kino_de_karlsruhe.py >> kino-rss.log 2>&1
+    */30 * * * * cd $HOME/karlsruhe-showtimes && /usr/bin/python3 kino.py >> kino-rss.log 2>&1
 """
 
 from __future__ import annotations
