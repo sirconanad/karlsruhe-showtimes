@@ -1,0 +1,11 @@
+# Never commit secrets — .ssh contains your GitHub deploy key
+.ssh/
+
+# Python
+__pycache__/
+*.pyc
+
+# Runtime state / logs (regenerated on every run)
+feed_state.json
+kino-rss.log
+*.log
