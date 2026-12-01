@@ -102,12 +102,6 @@ VERSION_LABELS = {
     "4K": "4K",
 }
 
-VERSION_LEGEND = (
-    "OV = Originalfassung (ohne Untertitel) · OmU = Original mit Untertiteln · "
-    "OmeU = Original mit englischen Untertiteln · ohne Kennzeichnung = "
-    "deutsche Fassung"
-)
-
 
 # ---------------------------------------------------------------------------
 # HTTP helper
@@ -457,54 +451,31 @@ def enrich_showtime_versions(movies: dict, state: dict, now: dt.datetime,
 # ---------------------------------------------------------------------------
 
 def render_description(m: dict) -> str:
-    parts = []
+    """Render a movie's showtimes as a table.
 
-    if m["poster"]:
-        parts.append(f'<img src="{escape(m["poster"])}" alt="Poster" width="120" '
-                     f'style="float:left;margin:0 10px 10px 0"/>')
+    One row per screening: Cinema | Date | Time | Version. An empty version cell
+    means the German-language default. No poster, summary or ticket links.
+    """
+    rows = []
+    for s in sorted(m["showtimes"], key=lambda s: (s["when"], s["cinema"])):
+        rows.append(
+            "<tr>"
+            f"<td>{escape(s['cinema'])}</td>"
+            f"<td>{format_day(s['when'])}</td>"
+            f"<td>{format_time(s['when'])}</td>"
+            f"<td>{escape(version_label(s['versions']))}</td>"
+            "</tr>"
+        )
 
-    if m["summary"]:
-        parts.append(escape(m["summary"]))
+    if not rows:
+        return "Derzeit keine (bevorstehenden) Vorstellungen gelistet."
 
-    meta = []
-    if m["genres"]:
-        meta.append("Genres: " + escape(", ".join(m["genres"])))
-    if m["fsk"] is not None:
-        meta.append(f"FSK {m['fsk']}")
-    if m["duration"]:
-        meta.append(f"Dauer {m['duration']} Min.")
-    if m["countries"]:
-        meta.append(escape(", ".join(m["countries"])))
-    if m["release_date"]:
-        try:
-            rd = to_local(ZoneInfo(LOCAL_TZ), m["release_date"])
-            meta.append(f"Kinostart {format_day(rd)}")
-        except Exception:
-            pass
-    if meta:
-        parts.append(" · ".join(meta))
-
-    # showtimes, one line per screening, each linked to ticket booking
-    st_lines = []
-    any_versioned = False
-    for s in m["showtimes"]:
-        label = f"{format_day(s['when'])} · {format_time(s['when'])} · {escape(s['cinema'])}"
-        if s["versions"]:
-            any_versioned = True
-            label += f" · ({escape(version_label(s['versions']))})"
-        if s["ticket"]:
-            st_lines.append(f"<a href=\"{escape(s['ticket'])}\" rel=\"nofollow\">{label}</a>")
-        else:
-            st_lines.append(label)
-    if st_lines:
-        parts.append("<strong>Spielzeiten (kinoprogramm karlsruhe):</strong>")
-        parts.append("<ul>" + "".join(f"<li>{line}</li>" for line in st_lines) + "</ul>")
-        if any_versioned:
-            parts.append(VERSION_LEGEND)
-    else:
-        parts.append("Derzeit keine (bevorstehenden) Vorstellungen gelistet.")
-
-    return "\n".join(parts)
+    return (
+        "<table><thead><tr>"
+        "<th>Kino</th><th>Datum</th><th>Zeit</th><th>Version</th>"
+        "</tr></thead><tbody>"
+        + "".join(rows) + "</tbody></table>"
+    )
 
 
 # ---------------------------------------------------------------------------

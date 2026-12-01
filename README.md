@@ -2,10 +2,10 @@
 
 Pulled kino.de's Karlsruhe cinema program into an RSS 2.0 feed, updated
 automatically from a cronjob. **One RSS item per film** that is currently
-screened in Karlsruhe, with all upcoming showtimes (day/time/cinema/version),
-genre, FSK, duration, poster and a direct ticket link. Language versions are
+screened in Karlsruhe, with a table of all upcoming showtimes — one row per
+screening with **Cinema · Date · Time · Version**. Language versions are
 marked per screening — `(OV)`, `(OmU)`, `(OmeU)`, `(IMAX)`, `(3D)` — an
-unmarked showtime is the German-language default.
+empty version cell is the German-language default.
 
 The generated feed lives at your own domain, e.g.:
 
@@ -125,6 +125,9 @@ Toggle with `--no-version-enrichment` if you prefer not to query cinema.de.
 ## How the feed behaves
 
 * One `<item>` per movie; `<guid>` = stable kino.de movie id.
+* Each item's description is a **table of its upcoming showtimes** — one row
+  per screening with columns **Kino | Datum | Zeit | Version** (no poster,
+  synopsis, or ticket links).
 * Covers the **full published week**; screenings already started/passed are
   dropped each run (only *upcoming* showtimes are advertised).
 * Films that stop being listed (left town, weekday-only program, etc.) are not
@@ -132,7 +135,7 @@ Toggle with `--no-version-enrichment` if you prefer not to query cinema.de.
   data. New arrivals go to the top.
 * `<pubDate>` is set once when a movie first appears; descriptions are
   refreshed while the film is running.
-* Times are shown in German format (`Fr 04.12. · 20:00 · Schauburg`) in
+* Dates/times are shown in German format (`Di 01.12.` · `19:30`) in
   **Europe/Berlin**. The source API provides timestamps in UTC, which the
   script converts — this matches how kino.de itself displays the program.
 
