@@ -3,7 +3,9 @@
 Pulled kino.de's Karlsruhe cinema program into an RSS 2.0 feed, updated
 automatically from a cronjob. **One RSS item per film** that is currently
 screened in Karlsruhe, with all upcoming showtimes (day/time/cinema/version),
-genre, FSK, duration, poster and a direct ticket link.
+genre, FSK, duration, poster and a direct ticket link. Language versions are
+marked per screening — `(OV)`, `(OmU)`, `(OmeU)`, `(IMAX)`, `(3D)` — an
+unmarked showtime is the German-language default.
 
 The generated feed lives at your own domain, e.g.:
 
@@ -90,8 +92,35 @@ the web root afterwards).
 --ttl MINUTES                     RSS <ttl>         (default: 30)
 --feed-title "Kinoprogramm Karlsruhe (kino.de)"
 --self-url URL                    atom self-link with the feed's public URL
+--cinema-de-city-id N             cinema.de city id used for version enrichment
+                                  (default: 3519 = Karlsruhe)
+--version-enrich-refresh-hours H  how often to re-check cinema.de (default: 12)
+--no-version-enrichment           disable the cinema.de version enrichment
 --verbose
 ```
+
+## Language versions (OV / OmU / OmeU)
+
+Each screening is tagged with its language version when one is known; a plain
+showtime (no tag) is the German dub. The primary API (`kntkapi`/kino.de) returns
+the version for most cinemas (e.g. Schauburg), but for a few — most notably
+**Filmpalast am ZKM** — it omits OV/OmU/OmeU showings entirely or leaves them
+untagged (the version is only published there as a separate, suffixed film
+entry such as "Wie verhext (OF)").
+
+To fix that, the script optionally cross-checks **cinema.de** (kino.de's own
+partner; same underlying program, versions spelled out in the film titles) and
+re-labels the matching `(cinema, day, time)` showtimes. It's:
+
+* **best-effort & fail-safe** — if cinema.de is unreachable/unchanged, the feed
+  silently falls back to the (sparse) primary API data;
+* **cached** — per-day results are stored in `feed_state.json` and re-fetched at
+  most every `--version-enrich-refresh-hours` (default 12 h), so polling stays
+  modest;
+* **non-destructive** — it only adds a version it found on cinema.de; it never
+  clears a version the primary API did report.
+
+Toggle with `--no-version-enrichment` if you prefer not to query cinema.de.
 
 ## How the feed behaves
 
@@ -129,6 +158,11 @@ Please read this — it matters.
   `--cinema-list-refresh-hours` (default: once per 12 h, cached in
   `feed_state.json`), and uses the robots-clean kntkapi endpoints for everything
   else.
+* cinema.de (Burda — kino.de's partner, whose program data kino.de itself
+  shows) is the version-enrichment source. Its `robots.txt` does **not** disallow
+  the `/kino/kinoprogramm` paths, and the script checks it at most once per
+  `--version-enrich-refresh-hours` (default 12 h, cached). Disable it with
+  `--no-version-enrichment` if you don't need it.
 * kino.de expressly reserves the right to its content for commercial text and
   data mining (§ 44 b UrhG). **Use for personal, non-commercial purposes only**
   and keep the polling cadence modest (10–60 min is far below the level that

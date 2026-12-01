@@ -42,6 +42,7 @@ import argparse
 import datetime as dt
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -64,6 +65,19 @@ CITY_PAGE = "https://www.kino.de/kinoprogramm/stadt/karlsruhe/"
 USER_AGENT = ("Mozilla/5.0 (compatible; kino-rss-feed/1.0; "
               "+https://github.com/sirconanad/karlsruhe-showtimes)")
 
+# Version enrichment source.
+# The kntkapi showtime endpoint does **not** expose every screening's language
+# version: for Filmpalast am ZKM (and some others) it omits OV/OmU/OmeU showings
+# entirely or leaves their `version` empty. That data *is* published publicly:
+# kino.de's partner site cinema.de lists versioned screenings as separate film
+# entries whose title carries a suffix ("Wie verhext (OF)", "... (Imax) (OF)",
+# "... 3D"). We consult cinema.de as a secondary, best-effort source and
+# re-label the matching (cinema, day, time) showtimes. Its robots.txt does
+# *not* disallow the /kino/kinoprogramm path.
+CINEMA_DE_URL = "https://www.cinema.de/kino/kinoprogramm"
+CINEMA_DE_CITY_ID = 3519         # Karlsruhe (cinema.de id, differs from kino.de's)
+CINEMA_DE_REFRESH_HOURS = 12.0   # how often to re-check cinema.de (cached in state)
+
 # Showtime timestamps from the API are UTC; kino.de renders them in the
 # visitor's local zone. For German cinemas this is Europe/Berlin.
 LOCAL_TZ = "Europe/Berlin"
@@ -74,18 +88,24 @@ RETRY_BACKOFF = 2.0       # seconds between retries
 
 WEEKDAY_SHORT = ("Mo", "Di", "Mi", "Do", "Fr", "Sa", "So")
 
-# Human readable labels for the version codes used by the platform.
+# Human readable labels for the version codes used by the platform/kino.de.
 VERSION_LABELS = {
     "OV": "OV",
+    "OF": "OV",
     "OMU": "OmU",
-    "OMEU": "OmE",
+    "OMEU": "OmeU",
+    "OmdU": "OmdU",
     "3D": "3D",
     "IMAX": "IMAX",
+    "DV": "DV",
+    "ATMOS": "ATMOS",
+    "4K": "4K",
 }
 
 VERSION_LEGEND = (
-    "OV = Originalfassung · OmU = Original mit Untertiteln · "
-    "OmE = Original mit englischen Untertiteln"
+    "OV = Originalfassung (ohne Untertitel) · OmU = Original mit Untertiteln · "
+    "OmeU = Original mit englischen Untertiteln · ohne Kennzeichnung = "
+    "deutsche Fassung"
 )
 
 
@@ -255,6 +275,181 @@ def format_time(d: dt.datetime) -> str:
 def version_label(versions) -> str:
     parts = [VERSION_LABELS.get(v, v) for v in (versions or [])]
     return " · ".join(parts) if parts else ""
+
+
+# ---------------------------------------------------------------------------
+# Version enrichment (secondary source: cinema.de)
+# ---------------------------------------------------------------------------
+#
+# kntkapi (the primary API) does not reliably carry language-version info for
+# every cinema (notably Filmpalast am ZKM). cinema.de publishes the same program
+# with the language version appended to the film title ("Wie verhext (OF)",
+# "... (Imax) (OF)", "... 3D"). We parse its per-day pages and re-label the
+# matching (cinema, date, time) showtimes. Best-effort: a failure here only
+# means we keep the (sparse) kntkapi version info.
+
+def _norm_cinema_name(name: str) -> str:
+    """Lower-case alnum key used to compare cinema names across sources."""
+    return "".join(c.lower() for c in (name or "") if c.isalnum())
+
+
+def _cinema_token_set(name: str):
+    return set(re.findall(r"[a-z0-9]+", name.lower()))
+
+
+def cinema_names_match(a: str, b: str) -> bool:
+    """Tolerant cinema-name match (kntkapi name vs cinema.de name)."""
+    ta, tb = _cinema_token_set(a), _cinema_token_set(b)
+    if not ta or not tb:
+        return False
+    shared = ta & tb
+    if not shared:
+        return False
+    return len(shared) / len(ta | tb) >= 0.5
+
+
+def _token_version_codes(token: str):
+    """Map one parenthesised title-suffix token (e.g. 'OF', 'Imax') to
+    normalized version codes."""
+    t = re.sub(r"[\s\-/]", "", token).lower()
+    codes = []
+    if "imax" in t:
+        codes.append("IMAX")
+    if "3d" in t:
+        codes.append("3D")
+    if "omeu" in t:
+        codes.append("OMEU")
+    if "omu" in t:
+        codes.append("OMU")
+    if "omdu" in t:
+        codes.append("OmdU")
+    if t in ("of", "ov", "originalfassung"):
+        codes.append("OV")
+    if "atmos" in t:
+        codes.append("ATMOS")
+    if "4k" in t:
+        codes.append("4K")
+    if t in ("dv", "dolbyvision"):
+        codes.append("DV")
+    return codes
+
+
+def versions_from_title(title: str):
+    """Strip version markers from a cinema.de film title, return their codes.
+
+      "Wie verhext"             -> []
+      "Wie verhext 3D"          -> ["3D"]
+      "Wie verhext (OF)"        -> ["OV"]
+      "Die Tribute ... (Imax) (OF)" -> ["IMAX", "OV"]
+    Unknown parentheticals (e.g. "(Ukrainische Sprachfassung)") are ignored.
+    """
+    codes = []
+    rest = title
+    while True:
+        m = re.search(r"\(([^)]*)\)\s*$", rest)
+        if not m:
+            break
+        codes.extend(_token_version_codes(m.group(1)))
+        rest = rest[:m.start()].rstrip()
+    if re.search(r"\b3D\s*$", rest):
+        codes.append("3D")
+    seen, out = set(), []
+    for c in reversed(codes):
+        if c not in seen:
+            seen.add(c)
+            out.append(c)
+    return out
+
+
+def parse_cinema_de_day(html: str) -> dict:
+    """Parse one cinema.de per-day kinoprogramm page.
+
+    Returns {cinema_name_key: {HH:MM: [version codes]}}. A mapped time with an
+    empty list means a German-language screening (no version). A time absent
+    from a cinema's map was not listed on cinema.de that day.
+    """
+    result = {}
+    headers = list(re.finditer(r'heading-he"[^>]*>\s*([^<]+?)\s*</a>', html))
+    for i, m in enumerate(headers):
+        section = html[m.end(): headers[i + 1].start() if i + 1 < len(headers) else len(html)]
+        cinema_key = _norm_cinema_name(m.group(1))
+        day = result.setdefault(cinema_key, {})
+        # blocks[0] is the column header row; the rest are films.
+        for block in re.split(r'<div class="screenings-by-theater">', section)[1:]:
+            mm = re.search(r'<div class="movie">\s*(.*?)\s*</div>', block, re.S)
+            if not mm:
+                continue
+            title = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", mm.group(1))).strip()
+            versions = versions_from_title(title)
+            times = re.findall(r'class="cinde-tag"[^>]*>\s*([0-9]{2}:[0-9]{2})\s*</span>', block)
+            for t in times:
+                if versions:
+                    day[t] = versions
+                elif t not in day or not day[t]:
+                    day[t] = []  # German default (unless a versioned entry claimed it)
+    return result
+
+
+def fetch_cinema_de_day(day_iso: str, city_id: int) -> dict:
+    """Fetch + parse the cinema.de kinoprogramm page for one day (all cinemas)."""
+    url = f"{CINEMA_DE_URL}?city={city_id}&day={day_iso}"
+    html = _request(url).decode("utf-8")
+    return parse_cinema_de_day(html)
+
+
+def enrich_showtime_versions(movies: dict, state: dict, now: dt.datetime,
+                             city_id: int, refresh_hours: float) -> int:
+    """Re-label showtimes' language versions using cinema.de.
+
+    Mutates `movies` in place and returns the number of labels applied. Results
+    are cached per day in the state file and re-fetched roughly every
+    `refresh_hours` (plus any day not seen before). Best-effort / fail-safe.
+    """
+    days = sorted({s["when"].date().isoformat()
+                   for m in movies.values() for s in m["showtimes"]})
+    if not days:
+        return 0
+
+    cache = state.setdefault("version_enrich", {})
+    by_date = cache.setdefault("by_date", {})
+    fetched_at = cache.get("fetched_at")
+
+    keep_from = (now - dt.timedelta(days=20)).date().isoformat()
+    for d in [d for d in by_date if d < keep_from]:
+        del by_date[d]
+
+    stale = (fetched_at is None
+             or now.timestamp() - fetched_at > refresh_hours * 3600)
+    to_fetch = [d for d in days if d not in by_date or stale]
+
+    for d in to_fetch:
+        try:
+            by_date[d] = fetch_cinema_de_day(d, city_id)
+        except Exception as exc:
+            print(f"    ! version enrichment: cinema.de day {d} failed "
+                  f"({exc}) – keeping kntkapi versions.", file=sys.stderr)
+    if to_fetch:
+        cache["fetched_at"] = now.timestamp()
+
+    applied = 0
+    for m in movies.values():
+        for s in m["showtimes"]:
+            day_map = by_date.get(s["when"].date().isoformat()) or {}
+            t = s["when"].strftime("%H:%M")
+            key = _norm_cinema_name(s["cinema"])
+            found = None
+            for cine_key, times in day_map.items():
+                if cinema_names_match(key, cine_key) and t in times:
+                    found = times[t]
+                    break
+            if not found:
+                continue  # no cinema.de data for this slot -> keep kntkapi
+            if found and found != s["versions"]:
+                s["versions"] = list(found)
+                applied += 1
+            # found == [] (German) is deliberately not applied so we never clear
+            # a version that the primary API did report for other cinemas.
+    return applied
 
 
 # ---------------------------------------------------------------------------
@@ -463,6 +658,15 @@ def main(argv=None) -> int:
                       help="RSS channel title (default: %(default)s)")
     argp.add_argument("--self-url", default=None,
                       help="Public URL of the feed for the atom self-link (optional)")
+    argp.add_argument("--cinema-de-city-id", type=int, default=CINEMA_DE_CITY_ID,
+                      help="cinema.de city id for version enrichment "
+                           "(default: %(default)s = Karlsruhe)")
+    argp.add_argument("--version-enrich-refresh-hours", type=float,
+                      default=CINEMA_DE_REFRESH_HOURS,
+                      help="How often to re-check cinema.de for version labels "
+                           "(cached in the state file; default: %(default)s hours)")
+    argp.add_argument("--no-version-enrichment", action="store_true",
+                      help="Disable enriching language versions from cinema.de")
     argp.add_argument("--verbose", action="store_true", help="Verbose output")
     args = argp.parse_args(argv)
 
@@ -490,6 +694,14 @@ def main(argv=None) -> int:
     # 4) assemble movies with upcoming showtimes
     movies, cinemas_ok = fetch_movies_with_showtimes(
         city_data, cinema_ids, now)
+
+    # 4b) enrich language versions from the secondary source (cinema.de). The
+    # kntkapi API omits OV/OmU/OmeU for some cinemas (e.g. Filmpalast am ZKM).
+    n_enriched = 0
+    if not args.no_version_enrichment:
+        n_enriched = enrich_showtime_versions(
+            movies, state, now, args.cinema_de_city_id,
+            args.version_enrich_refresh_hours)
 
     total_showtimes = sum(len(m["showtimes"]) for m in movies.values())
     if args.verbose:
@@ -523,7 +735,9 @@ def main(argv=None) -> int:
           f"(new={stats['new']}, updated={stats['updated']}, "
           f"archived={stats['archived']}), {total_showtimes} upcoming showtimes, "
           f"{len(cinema_ids)} cinemas "
-          f"({cinemas_ok} answered; discarded {len(cinema_ids) - cinemas_ok} failed).")
+          f"({cinemas_ok} answered; discarded {len(cinema_ids) - cinemas_ok} failed)"
+          + (f"; {n_enriched} version labels enriched from cinema.de" if n_enriched else "")
+          + ".")
     return 0
 
 
